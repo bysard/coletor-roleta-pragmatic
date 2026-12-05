@@ -1,0 +1,44 @@
+name: Coletor Pragmatic 24x7
+
+on:
+  schedule:
+    # Roda a cada 10 minutos (last20Results cobre ~15-20 min, garantindo 100% dos giros)
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependência leve (websockets)
+        run: pip install --quiet websockets
+
+      - name: Coletar giros Pragmatic Play
+        env:
+          PRAGMATIC_TABLES: "237:brazilian_roulette,204:mega_roulette,225:auto_roulette"
+          COLETA_OUTPUT_DIR: "data/coleta_cloud"
+        run: python tools/coletor_pragmatic_cloud.py
+
+      - name: Salvar novos giros no repositório
+        run: |
+          git config user.name "Coletor Pragmatic Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/coleta_cloud/*.csv
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(coleta): novos giros Pragmatic Play"
+            git push
+          else
+            echo "Nenhum giro novo para commitar."
+          fi
