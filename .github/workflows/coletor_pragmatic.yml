@@ -2,20 +2,29 @@ name: Coletor Pragmatic 24x7
 
 on:
   schedule:
-    # Roda a cada 10 minutos (last20Results cobre ~15-20 min, garantindo 100% dos giros)
-    - cron: "*/10 * * * *"
+    # Agenda a cada 4h; cada job coleta continuamente por 5h (com concurrency, o próximo emenda na fila)
+    - cron: "0 */4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: coletor-pragmatic-24x7
+  cancel-in-progress: false
+
 jobs:
   coletar:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 330
     steps:
       - name: Checkout repositório
         uses: actions/checkout@v4
+
+      - name: Configurar Git
+        run: |
+          git config user.name "Coletor Pragmatic Bot"
+          git config user.email "bot@users.noreply.github.com"
 
       - name: Configurar Python
         uses: actions/setup-python@v5
@@ -25,20 +34,22 @@ jobs:
       - name: Instalar dependência leve (websockets)
         run: pip install --quiet websockets
 
-      - name: Coletar giros Pragmatic Play
+      - name: Coletar giros Pragmatic Play (Modo Contínuo 5h)
         env:
           PRAGMATIC_TABLES: "237:brazilian_roulette,204:mega_roulette,225:auto_roulette"
           COLETA_OUTPUT_DIR: "data/coleta_cloud"
-        run: python tools/coletor_pragmatic_cloud.py
+          COLETA_DURACAO_MINUTOS: "300"
+          COLETA_INTERVALO_SEG: "480"
+          COLETA_AUTO_PUSH: "1"
+        run: python -u tools/coletor_pragmatic_cloud.py
 
-      - name: Salvar novos giros no repositório
+      - name: Push final de segurança
         run: |
-          git config user.name "Coletor Pragmatic Bot"
-          git config user.email "bot@users.noreply.github.com"
           git add data/coleta_cloud/*.csv
           if ! git diff --cached --quiet; then
-            git commit -m "chore(coleta): novos giros Pragmatic Play"
+            git commit -m "chore(coleta): fechamento de bloco 5h Pragmatic Play"
+            git pull --rebase --autostash
             git push
           else
-            echo "Nenhum giro novo para commitar."
+            echo "Todos os giros já foram commitados durante o loop."
           fi
