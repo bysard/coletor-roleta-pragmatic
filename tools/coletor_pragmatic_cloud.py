@@ -9,6 +9,8 @@ import asyncio
 import csv
 import json
 import os
+import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -133,15 +135,68 @@ async def _coletar_mesa(table_id: str, slug: str) -> Tuple[str, int, int, str]:
     return slug, len(novas_linhas), len(ids_existentes), "OK"
 
 
-async def main():
-    mesas = _parse_tables()
-    print(f"[COLETOR PRAGMATIC] Iniciando coleta de {len(mesas)} mesas...")
+def _git_push_novos():
+    """Faz commit + push incremental no GitHub Actions (ignora se não houver mudanças)."""
+    try:
+        subprocess.run(["git", "add", str(OUTPUT_DIR)], check=False)
+        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], check=False)
+        if diff.returncode == 0:
+            return
+        subprocess.run(
+            ["git", "commit", "-m", "chore(coleta): novos giros Pragmatic Play"],
+            check=False,
+        )
+        subprocess.run(["git", "pull", "--rebase", "--autostash"], check=False)
+        subprocess.run(["git", "push"], check=False)
+    except Exception as e:
+        print(f"  [GIT] Aviso no push incremental: {e}")
+
+
+async def _executar_ciclo(mesas: List[Tuple[str, str]]) -> int:
     total_novos = 0
     for tid, slug in mesas:
         s, novos, total, status = await _coletar_mesa(tid, slug)
         total_novos += novos
         print(f"  - {s:22s} (ID {tid:>4s}): {status} | +{novos:2d} novos | total={total}")
-    print(f"[COLETOR PRAGMATIC] Concluído. Total de novos giros gravados: {total_novos}")
+    return total_novos
+
+
+async def main():
+    mesas = _parse_tables()
+    duracao_min = int(os.environ.get("COLETA_DURACAO_MINUTOS", "0") or "0")
+    intervalo_seg = int(os.environ.get("COLETA_INTERVALO_SEG", "480") or "480")
+    auto_push = os.environ.get("COLETA_AUTO_PUSH", "0") == "1"
+
+    if duracao_min <= 0:
+        print(f"[COLETOR PRAGMATIC] Coleta única de {len(mesas)} mesas...")
+        novos = await _executar_ciclo(mesas)
+        print(f"[COLETOR PRAGMATIC] Concluído. Total de novos giros gravados: {novos}")
+        return
+
+    fim = time.monotonic() + (duracao_min * 60)
+    ciclo = 0
+    acum_push = 0
+    print(f"[COLETOR PRAGMATIC] Modo contínuo: {duracao_min} min (intervalo {intervalo_seg}s) | {len(mesas)} mesas")
+
+    while True:
+        ciclo += 1
+        hora = datetime.now(timezone.utc).strftime("%H:%M:%SZ")
+        print(f"\n[CICLO #{ciclo} - {hora}] Coletando...")
+        novos = await _executar_ciclo(mesas)
+        acum_push += novos
+
+        if auto_push and acum_push > 0 and (ciclo % 2 == 0 or time.monotonic() >= fim):
+            _git_push_novos()
+            acum_push = 0
+
+        restante = fim - time.monotonic()
+        if restante <= 30:
+            break
+        await asyncio.sleep(min(intervalo_seg, restante))
+
+    if auto_push and acum_push > 0:
+        _git_push_novos()
+    print(f"[COLETOR PRAGMATIC] Sessão contínua finalizada após {ciclo} ciclos.")
 
 
 if __name__ == "__main__":
